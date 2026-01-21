@@ -10,14 +10,16 @@
  *
  * ## API Reference
  *
- * @see https://www.weex.com/api-doc/spot/introduction/APIBriefIntroduction
+ * @see https://www.weex.com/api-doc/contract/introduction/APIBriefIntroduction
+ * @see https://www.weex.com/api-doc/ai/QuickStart/RequestInteraction
  *
- * ## Competition Requirements
+ * ## Competition Requirements (AI Wars Hackathon)
  *
- * - All trades must use WEEX OpenAPI
+ * - All trades must use WEEX Contract/Futures API
  * - Maximum leverage: 20x
  * - Allowed pairs: ADA, SOL, LTC, DOGE, BTC, ETH, XRP, BNB
- * - Minimum 10 trades required
+ * - Minimum 10 USDT trading required for API test
+ * - Test account balance: 1000 USDT
  */
 
 import axios, { AxiosInstance, AxiosError } from 'axios';
@@ -57,63 +59,66 @@ interface WeexApiResponse<T> {
 type WeexCandleData = [number, string, string, string, string, string, string];
 
 /**
- * WEEX ticker response.
+ * WEEX Contract ticker response.
+ * Format from: /capi/v2/market/ticker
  */
 interface WeexTickerData {
   symbol: string;
-  high24h: string;
-  low24h: string;
-  close: string;
-  quoteVol: string;
-  baseVol: string;
-  usdtVol: string;
-  ts: string;
-  buyOne: string;
-  sellOne: string;
-  bidSz: string;
-  askSz: string;
-  openUtc0: string;
-  changeUtc: string;
-  change: string;
+  last: string;
+  best_ask: string;
+  best_bid: string;
+  high_24h: string;
+  low_24h: string;
+  base_volume: string;
+  volume_24h: string;
+  timestamp: string;
+  priceChangePercent: string;
+  indexPrice: string;
+  markPrice: string;
 }
 
 /**
- * WEEX account asset response.
+ * WEEX Contract account balance response.
+ * Format from: /capi/v2/account/assets (returns array directly)
  */
-interface WeexAssetData {
-  coinId: string;
+interface WeexAccountData {
   coinName: string;
   available: string;
+  equity: string;
   frozen: string;
-  lock: string;
-  uTime: string;
+  unrealizePnl: string;
 }
 
 /**
- * WEEX order response.
+ * WEEX Contract order response.
+ * Format from: /capi/v2/order/placeOrder (returns directly, not wrapped)
  */
 interface WeexOrderResponse {
-  orderId: string;
-  clientOrderId: string;
+  order_id: string;
+  client_oid: string;
 }
 
 /**
- * WEEX order detail.
+ * WEEX Contract order detail.
+ * Format from: /capi/v2/order/current and /capi/v2/order/history
+ * Note: API uses snake_case field names
  */
 interface WeexOrderDetail {
-  accountId: string;
   symbol: string;
-  orderId: string;
-  clientOrderId: string;
+  order_id: string;
+  client_oid: string;
   price: string;
-  quantity: string;
-  orderType: string;
-  side: string;
+  size: string;
+  type: string;        // 1=open_long, 2=open_short, 3=close_long, 4=close_short
+  order_type: string;  // 0=normal, 1=post_only, 2=fok, 3=ioc
+  match_price: string; // 0=limit, 1=market
   status: string;
-  fillPrice: string;
-  fillQuantity: string;
-  fillTotalAmount: string;
-  cTime: string;
+  filled_qty: string;
+  filled_amount: string;
+  price_avg: string;
+  leverage: string;
+  fee: string;
+  createTime: string;
 }
 
 // ============================================================================
@@ -231,22 +236,32 @@ export class WeexClient {
 
   /**
    * Check if we should use paper trading.
-   * Paper trading is used when:
-   * 1. TradingController exists and trading is disabled (default)
-   * 2. Or config.trading.mode is 'paper'
+   * Paper trading is used when ANY of these conditions are true:
+   * 1. config.trading.mode is 'paper' (from .env TRADING_MODE)
+   * 2. TradingController exists and trading is disabled (default)
+   *
+   * This means BOTH config AND controller must be set to live for live trading.
+   * This is a safety feature to prevent accidental live trades.
    */
   private usePaperTrading(): boolean {
+    // Always paper trade if config says paper
+    if (config.trading.mode === 'paper') {
+      return true;
+    }
+    // If controller exists, check its state
     if (this.tradingController) {
       return !this.tradingController.isEnabled();
     }
-    return config.trading.mode === 'paper';
+    // Default to paper if no controller
+    return true;
   }
 
   /**
-   * Convert symbol to WEEX format (e.g., 'BTC' -> 'BTCUSDT_SPBL').
+   * Convert symbol to WEEX Contract format (e.g., 'BTC' -> 'cmt_btcusdt').
+   * Contract API uses lowercase symbol with 'cmt_' prefix.
    */
   private toWeexSymbol(symbol: AllowedPair): string {
-    return `${symbol}USDT_SPBL`;
+    return `cmt_${symbol.toLowerCase()}usdt`;
   }
 
   // ==========================================================================
@@ -256,24 +271,23 @@ export class WeexClient {
   /**
    * Initialize API connection with credentials.
    * Validates credentials and tests connectivity.
-   * In paper trading mode, no live API connection is required.
+   * Note: Even in paper trading mode, we need API connection for market data.
    */
   async connect(): Promise<void> {
-    // If using paper trading, no need for live API connection
-    if (this.usePaperTrading() && this.paperEngine) {
-      console.log('Paper trading mode active - using simulated exchange');
-      this.isConnected = true;
-      return;
+    const isPaperMode = this.usePaperTrading() && this.paperEngine;
+
+    if (isPaperMode) {
+      console.log('Paper trading mode active - trades will be simulated');
+    } else {
+      console.log('Live trading mode - connecting to WEEX API...');
     }
 
-    console.log('Connecting to WEEX API...');
-
-    // Validate credentials
-    if (!this.apiKey || !this.apiSecret) {
+    // Validate credentials for live trading
+    if (!isPaperMode && (!this.apiKey || !this.apiSecret)) {
       throw new Error('WEEX API credentials not configured. Set WEEX_API_KEY and WEEX_API_SECRET.');
     }
 
-    // Initialize axios instance
+    // Always initialize axios instance for market data
     this.client = axios.create({
       baseURL: this.baseUrl,
       timeout: 30000,
@@ -298,12 +312,12 @@ export class WeexClient {
     // Test connection with a public endpoint (no auth required)
     try {
       const testSymbol = this.toWeexSymbol('BTC');
-      await this.client.get(`/api/v2/market/ticker?symbol=${testSymbol}`);
+      await this.client.get(`/capi/v2/market/ticker?symbol=${testSymbol}`);
       this.isConnected = true;
-      console.log('Connected to WEEX API successfully');
+      console.log('Connected to WEEX Contract API successfully');
     } catch (error) {
-      console.error('Failed to connect to WEEX API:', error);
-      throw new Error('WEEX API connection failed');
+      console.error('Failed to connect to WEEX Contract API:', error);
+      throw new Error('WEEX Contract API connection failed');
     }
   }
 
@@ -338,6 +352,7 @@ export class WeexClient {
 
   /**
    * Make an authenticated request to WEEX API.
+   * Note: Contract API returns data directly for most endpoints (not wrapped).
    */
   private async authenticatedRequest<T>(
     method: 'GET' | 'POST' | 'DELETE',
@@ -366,18 +381,29 @@ export class WeexClient {
 
     const url = queryString ? `${path}?${queryString}` : path;
 
-    const response = await this.client.request<WeexApiResponse<T>>({
+    const response = await this.client.request<T | WeexApiResponse<T>>({
       method,
       url,
       headers,
       data: body
     });
 
-    if (response.data.code !== '00000') {
-      throw new Error(`WEEX API Error: ${response.data.code} - ${response.data.msg}`);
+    // Handle both response formats:
+    // 1. Direct data (most contract endpoints)
+    // 2. Wrapped format {code, msg, data} (some endpoints)
+    const data = response.data as any;
+
+    // Check if response has error code
+    if (data.code && data.code !== '00000' && data.code !== '200') {
+      throw new Error(`WEEX API Error: ${data.code} - ${data.msg}`);
     }
 
-    return response.data.data;
+    // If wrapped format, return data property; otherwise return directly
+    if (data.data !== undefined) {
+      return data.data as T;
+    }
+
+    return response.data as T;
   }
 
   /**
@@ -426,24 +452,35 @@ export class WeexClient {
       const period = interval;
 
       try {
-        const response = await this.client!.get<WeexApiResponse<WeexCandleData[]>>(
-          '/api/v2/market/candles',
+        // Candles endpoint may return data directly or wrapped
+        const response = await this.client!.get<WeexCandleData[] | WeexApiResponse<WeexCandleData[]>>(
+          '/capi/v2/market/candles',
           {
             params: {
               symbol: weexSymbol,
-              period: period,
+              granularity: period,
               limit: limit.toString()
             }
           }
         );
 
-        if (response.data.code !== '00000') {
-          throw new Error(`WEEX API Error: ${response.data.code} - ${response.data.msg}`);
+        // Handle both response formats
+        let candleData: WeexCandleData[];
+        const respData = response.data as any;
+        if (respData.code !== undefined) {
+          // Wrapped format
+          if (respData.code !== '00000') {
+            throw new Error(`WEEX API Error: ${respData.code} - ${respData.msg}`);
+          }
+          candleData = respData.data;
+        } else {
+          // Direct array format
+          candleData = respData;
         }
 
         // Convert WEEX format to our OHLCV format
         // WEEX returns: [timestamp, open, high, low, close, volume, turnover]
-        const candles: OHLCV[] = response.data.data.map((candle: WeexCandleData) => ({
+        const candles: OHLCV[] = candleData.map((candle: WeexCandleData) => ({
           timestamp: candle[0],
           open: parseFloat(candle[1]),
           high: parseFloat(candle[2]),
@@ -466,6 +503,7 @@ export class WeexClient {
 
   /**
    * Get current ticker information.
+   * Note: Ticker endpoint returns data directly (not wrapped).
    */
   async getTicker(symbol: AllowedPair): Promise<Ticker> {
     this.ensureConnected();
@@ -475,26 +513,23 @@ export class WeexClient {
       const weexSymbol = this.toWeexSymbol(symbol);
 
       try {
-        const response = await this.client!.get<WeexApiResponse<WeexTickerData>>(
-          '/api/v2/market/ticker',
+        // Ticker returns data directly, not wrapped
+        const response = await this.client!.get<WeexTickerData>(
+          '/capi/v2/market/ticker',
           {
             params: { symbol: weexSymbol }
           }
         );
 
-        if (response.data.code !== '00000') {
-          throw new Error(`WEEX API Error: ${response.data.code} - ${response.data.msg}`);
-        }
-
-        const data = response.data.data;
+        const data = response.data;
 
         return {
           symbol: `${symbol}USDT`,
-          lastPrice: parseFloat(data.close),
-          bidPrice: parseFloat(data.buyOne),
-          askPrice: parseFloat(data.sellOne),
-          volume24h: parseFloat(data.baseVol),
-          change24h: parseFloat(data.change)
+          lastPrice: parseFloat(data.last),
+          bidPrice: parseFloat(data.best_bid),
+          askPrice: parseFloat(data.best_ask),
+          volume24h: parseFloat(data.base_volume),
+          change24h: parseFloat(data.priceChangePercent)
         };
       } catch (error) {
         console.error(`Error fetching ticker for ${symbol}:`, error);
@@ -529,23 +564,41 @@ export class WeexClient {
 
     return this.rateLimitedRequest(async () => {
       const weexSymbol = this.toWeexSymbol(params.symbol);
-      const clientOrderId = params.clientOrderId || `${Date.now()}${Math.random().toString(36).substr(2, 9)}`;
+      const clientOid = params.clientOrderId || `${Date.now()}${Math.random().toString(36).substr(2, 9)}`;
 
-      // Build order request body
+      // Determine order type code:
+      // 1 = Open long, 2 = Open short, 3 = Close long, 4 = Close short
+      let typeCode = '1'; // Default: open long
+      if (params.reduceOnly) {
+        // Closing position
+        typeCode = params.side === 'buy' ? '4' : '3'; // buy closes short, sell closes long
+      } else {
+        // Opening position
+        typeCode = params.side === 'buy' ? '1' : '2'; // buy opens long, sell opens short
+      }
+
+      // Build order request body for Contract API
       const orderBody: Record<string, unknown> = {
         symbol: weexSymbol,
-        side: params.side,
-        orderType: params.type,
-        force: 'normal', // GTC (Good Till Cancelled)
-        quantity: params.size.toString(),
-        clientOrderId: clientOrderId
+        client_oid: clientOid,
+        size: params.size.toString(),
+        type: typeCode,
+        order_type: '0',  // 0 = Normal
+        match_price: params.type === 'market' ? '1' : '0', // 1 = Market, 0 = Limit
+        marginMode: '1'   // 1 = Cross margin
       };
 
       // Add price for limit orders
       if (params.type === 'limit' && params.price) {
         orderBody.price = params.price.toString();
-      } else if (params.type === 'market') {
-        orderBody.price = '0'; // Market orders don't use price
+      }
+
+      // Add stop loss and take profit if specified
+      if (params.stopLoss) {
+        orderBody.presetStopLossPrice = params.stopLoss.toString();
+      }
+      if (params.takeProfit) {
+        orderBody.presetTakeProfitPrice = params.takeProfit.toString();
       }
 
       try {
@@ -553,13 +606,13 @@ export class WeexClient {
 
         const data = await this.authenticatedRequest<WeexOrderResponse>(
           'POST',
-          '/api/v2/trade/orders',
+          '/capi/v2/order/placeOrder',
           undefined,
           orderBody
         );
 
         return {
-          id: data.orderId,
+          id: data.order_id || data.client_oid,
           symbol: params.symbol,
           side: params.side,
           type: params.type,
@@ -596,19 +649,20 @@ export class WeexClient {
       try {
         console.log(`[LIVE] Cancelling order: ${orderId}`);
 
-        const params: Record<string, string> = {
+        if (!symbol) {
+          throw new Error('Symbol is required to cancel order');
+        }
+
+        const body: Record<string, string> = {
+          symbol: this.toWeexSymbol(symbol),
           orderId: orderId
         };
 
-        if (symbol) {
-          params.symbol = this.toWeexSymbol(symbol);
-        }
-
         await this.authenticatedRequest<unknown>(
           'POST',
-          '/api/v2/trade/cancel-order',
+          '/capi/v2/order/cancel_order',
           undefined,
-          params
+          body
         );
 
         return true;
@@ -636,21 +690,26 @@ export class WeexClient {
 
         const data = await this.authenticatedRequest<WeexOrderDetail>(
           'GET',
-          '/api/v2/trade/orderInfo',
+          '/capi/v2/order/detail',
           {
             symbol: weexSymbol,
             orderId: orderId
           }
         );
 
+        // Map type code to order side: 1,3=long related, 2,4=short related
+        const typeCode = parseInt(data.type);
+        const side = (typeCode === 1 || typeCode === 3) ? 'buy' : 'sell';
+        const orderType = data.match_price === '1' ? 'market' : 'limit';
+
         return {
-          id: data.orderId,
+          id: data.order_id,
           symbol: symbol,
-          side: data.side as OrderSide,
-          type: data.orderType as OrderType,
-          size: parseFloat(data.quantity),
-          price: parseFloat(data.fillPrice) || parseFloat(data.price),
-          timestamp: parseInt(data.cTime)
+          side: side as OrderSide,
+          type: orderType as OrderType,
+          size: parseFloat(data.size),
+          price: parseFloat(data.price_avg) || parseFloat(data.price),
+          timestamp: parseInt(data.createTime)
         };
       } catch (error) {
         console.error(`Error fetching order ${orderId}:`, error);
@@ -680,19 +739,33 @@ export class WeexClient {
 
         const data = await this.authenticatedRequest<WeexOrderDetail[]>(
           'GET',
-          '/api/v2/trade/open-orders',
+          '/capi/v2/order/current',
           params
         );
 
-        return data.map(order => ({
-          id: order.orderId,
-          symbol: symbol || order.symbol.replace('USDT_SPBL', '') as AllowedPair,
-          side: order.side as OrderSide,
-          type: order.orderType as OrderType,
-          size: parseFloat(order.quantity),
-          price: parseFloat(order.price),
-          timestamp: parseInt(order.cTime)
-        }));
+        // Handle empty response
+        if (!data || !Array.isArray(data)) {
+          return [];
+        }
+
+        return data.map(order => {
+          // Extract symbol from contract format (cmt_btcusdt -> BTC)
+          const rawSymbol = order.symbol.replace('cmt_', '').replace('usdt', '').toUpperCase();
+          // Map type code to order side: 1,3=long related, 2,4=short related
+          const typeCode = parseInt(order.type);
+          const side = (typeCode === 1 || typeCode === 3) ? 'buy' : 'sell';
+          const orderType = order.match_price === '1' ? 'market' : 'limit';
+
+          return {
+            id: order.order_id,
+            symbol: (symbol || rawSymbol) as AllowedPair,
+            side: side as OrderSide,
+            type: orderType as OrderType,
+            size: parseFloat(order.size),
+            price: parseFloat(order.price),
+            timestamp: parseInt(order.createTime)
+          };
+        });
       } catch (error) {
         console.error('Error fetching open orders:', error);
         return [];
@@ -720,11 +793,92 @@ export class WeexClient {
       return this.paperEngine.getPositions(symbol);
     }
 
-    // Note: WEEX Spot API doesn't have a positions endpoint like futures
-    // For spot trading, positions are derived from account balances
-    // This would need to be implemented differently for a futures API
-    console.log(`[LIVE] Fetching positions${symbol ? ` for ${symbol}` : ''}`);
-    return [];
+    return this.rateLimitedRequest(async () => {
+      try {
+        console.log(`[LIVE] Fetching positions${symbol ? ` for ${symbol}` : ''}`);
+
+        interface WeexPositionData {
+          symbol: string;
+          marginCoin: string;
+          holdSide: string;
+          margin: string;
+          available: string;
+          locked: string;
+          total: string;
+          leverage: string;
+          averageOpenPrice: string;
+          marginMode: string;
+          unrealizedPL: string;
+          liquidationPrice: string;
+        }
+
+        // If symbol specified, use single position endpoint
+        if (symbol) {
+          const params: Record<string, string> = {
+            symbol: this.toWeexSymbol(symbol)
+          };
+
+          const data = await this.authenticatedRequest<WeexPositionData>(
+            'GET',
+            '/capi/v2/account/position/singlePosition',
+            params
+          );
+
+          if (!data || !data.total || parseFloat(data.total) === 0) {
+            return [];
+          }
+
+          return [{
+            symbol: symbol,
+            side: data.holdSide === 'long' ? 'long' : 'short',
+            size: parseFloat(data.total),
+            entryPrice: parseFloat(data.averageOpenPrice),
+            markPrice: 0,
+            unrealizedPnl: parseFloat(data.unrealizedPL || '0'),
+            leverage: parseInt(data.leverage || '1'),
+            liquidationPrice: parseFloat(data.liquidationPrice || '0')
+          } as Position];
+        }
+
+        // For all positions, we need to check each symbol we trade
+        const positions: Position[] = [];
+        const tradingSymbols = config.trading.symbols;
+
+        for (const sym of tradingSymbols) {
+          try {
+            const params: Record<string, string> = {
+              symbol: this.toWeexSymbol(sym as AllowedPair)
+            };
+
+            const data = await this.authenticatedRequest<WeexPositionData>(
+              'GET',
+              '/capi/v2/account/position/singlePosition',
+              params
+            );
+
+            if (data && data.total && parseFloat(data.total) > 0) {
+              positions.push({
+                symbol: sym as AllowedPair,
+                side: data.holdSide === 'long' ? 'long' : 'short',
+                size: parseFloat(data.total),
+                entryPrice: parseFloat(data.averageOpenPrice),
+                markPrice: 0,
+                unrealizedPnl: parseFloat(data.unrealizedPL || '0'),
+                leverage: parseInt(data.leverage || '1'),
+                liquidationPrice: parseFloat(data.liquidationPrice || '0')
+              } as Position);
+            }
+          } catch {
+            // No position for this symbol, continue
+          }
+        }
+
+        return positions;
+      } catch (error) {
+        console.error('Error fetching positions:', error);
+        return [];
+      }
+    });
   }
 
   /**
@@ -770,20 +924,200 @@ export class WeexClient {
 
     return this.rateLimitedRequest(async () => {
       try {
-        const data = await this.authenticatedRequest<WeexAssetData[]>(
+        const data = await this.authenticatedRequest<WeexAccountData[]>(
           'GET',
-          '/api/spot/v1/account/assets'
+          '/capi/v2/account/assets'
         );
 
-        return data.map(asset => ({
-          currency: asset.coinName.toUpperCase(),
-          available: parseFloat(asset.available),
-          frozen: parseFloat(asset.frozen),
-          total: parseFloat(asset.available) + parseFloat(asset.frozen) + parseFloat(asset.lock)
+        return data.map(account => ({
+          currency: account.coinName.toUpperCase(),
+          available: parseFloat(account.available),
+          frozen: parseFloat(account.frozen),
+          total: parseFloat(account.equity)
         }));
       } catch (error) {
         console.error('Error fetching balance:', error);
         throw error;
+      }
+    });
+  }
+
+  /**
+   * Set leverage for a symbol.
+   * Required by hackathon guide step 4.
+   *
+   * @param symbol - Trading pair symbol
+   * @param leverage - Leverage multiplier (max 20x per competition rules)
+   * @param holdSide - Position side ('long', 'short', or 'both')
+   */
+  async setLeverage(
+    symbol: AllowedPair,
+    leverage: number,
+    holdSide: 'long' | 'short' | 'both' = 'both'
+  ): Promise<boolean> {
+    this.ensureConnected();
+    this.validateSymbol(symbol);
+
+    if (leverage > 20) {
+      throw new Error('Maximum leverage is 20x per competition rules');
+    }
+
+    // Paper trading doesn't need to set leverage via API
+    if (this.usePaperTrading()) {
+      console.log(`[PAPER] Setting leverage for ${symbol} to ${leverage}x`);
+      return true;
+    }
+
+    return this.rateLimitedRequest(async () => {
+      try {
+        const weexSymbol = this.toWeexSymbol(symbol);
+
+        await this.authenticatedRequest<unknown>(
+          'POST',
+          '/capi/v2/account/leverage',
+          undefined,
+          {
+            symbol: weexSymbol,
+            marginMode: '1', // 1 = Cross mode
+            longLeverage: leverage.toString(),
+            shortLeverage: leverage.toString()
+          }
+        );
+
+        console.log(`[LIVE] Set leverage for ${symbol} to ${leverage}x`);
+        return true;
+      } catch (error) {
+        console.error(`Error setting leverage for ${symbol}:`, error);
+        return false;
+      }
+    });
+  }
+
+  /**
+   * Get order history.
+   * Required by hackathon guide step 10.
+   */
+  async getOrderHistory(symbol?: AllowedPair, limit: number = 100): Promise<Order[]> {
+    this.ensureConnected();
+    if (symbol) this.validateSymbol(symbol);
+
+    // Route to paper trading if disabled
+    if (this.usePaperTrading() && this.paperEngine) {
+      // Paper engine can return empty for now
+      return [];
+    }
+
+    return this.rateLimitedRequest(async () => {
+      try {
+        const params: Record<string, string> = {
+          limit: limit.toString()
+        };
+        if (symbol) {
+          params.symbol = this.toWeexSymbol(symbol);
+        }
+
+        const data = await this.authenticatedRequest<WeexOrderDetail[]>(
+          'GET',
+          '/capi/v2/order/history',
+          params
+        );
+
+        // Handle empty response
+        if (!data || !Array.isArray(data)) {
+          return [];
+        }
+
+        return data.map(order => {
+          const rawSymbol = order.symbol.replace('cmt_', '').replace('usdt', '').toUpperCase();
+          // Map type code to order side
+          const typeCode = parseInt(order.type);
+          const side = (typeCode === 1 || typeCode === 3) ? 'buy' : 'sell';
+          const orderType = order.match_price === '1' ? 'market' : 'limit';
+
+          return {
+            id: order.order_id,
+            symbol: (symbol || rawSymbol) as AllowedPair,
+            side: side as OrderSide,
+            type: orderType as OrderType,
+            size: parseFloat(order.size),
+            price: parseFloat(order.price_avg) || parseFloat(order.price),
+            timestamp: parseInt(order.createTime)
+          };
+        });
+      } catch (error) {
+        console.error('Error fetching order history:', error);
+        return [];
+      }
+    });
+  }
+
+  /**
+   * Get trade (fill) details.
+   * Required by hackathon guide step 11.
+   */
+  async getTradeDetails(symbol?: AllowedPair, limit: number = 100): Promise<Array<{
+    tradeId: string;
+    orderId: string;
+    symbol: AllowedPair;
+    side: OrderSide;
+    price: number;
+    size: number;
+    fee: number;
+    timestamp: number;
+  }>> {
+    this.ensureConnected();
+    if (symbol) this.validateSymbol(symbol);
+
+    // Route to paper trading if disabled
+    if (this.usePaperTrading()) {
+      return [];
+    }
+
+    return this.rateLimitedRequest(async () => {
+      try {
+        const params: Record<string, string> = {
+          pageSize: limit.toString()
+        };
+        if (symbol) {
+          params.symbol = this.toWeexSymbol(symbol);
+        }
+
+        interface WeexTradeDetail {
+          tradeId: string;
+          orderId: string;
+          symbol: string;
+          side: string;
+          price: string;
+          size: string;
+          fee: string;
+          feeAsset: string;
+          cTime: string;
+        }
+
+        const data = await this.authenticatedRequest<WeexTradeDetail[]>(
+          'GET',
+          '/capi/v2/trade/fills',
+          params
+        );
+
+        return data.map(trade => {
+          const rawSymbol = trade.symbol.replace('cmt_', '').replace('usdt', '').toUpperCase();
+          const side = trade.side.includes('long') ? 'buy' : 'sell';
+
+          return {
+            tradeId: trade.tradeId,
+            orderId: trade.orderId,
+            symbol: (symbol || rawSymbol) as AllowedPair,
+            side: side as OrderSide,
+            price: parseFloat(trade.price),
+            size: parseFloat(trade.size),
+            fee: parseFloat(trade.fee),
+            timestamp: parseInt(trade.cTime)
+          };
+        });
+      } catch (error) {
+        console.error('Error fetching trade details:', error);
+        return [];
       }
     });
   }

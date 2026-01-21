@@ -26,6 +26,7 @@ dotenv.config();
 export const config = {
   /**
    * WEEX API configuration.
+   * Using Contract/Futures API for AI Wars Hackathon.
    */
   weex: {
     /** API key for authentication. */
@@ -34,10 +35,10 @@ export const config = {
     apiSecret: process.env.WEEX_API_SECRET || '',
     /** API passphrase. */
     passphrase: process.env.WEEX_API_PASSPHRASE || '',
-    /** Base URL for API requests (Spot API). */
-    baseUrl: process.env.WEEX_BASE_URL || 'https://api-spot.weex.com',
+    /** Base URL for API requests (Contract/Futures API for hackathon). */
+    baseUrl: process.env.WEEX_BASE_URL || 'https://api-contract.weex.com',
     /** WebSocket URL for real-time data. */
-    wsUrl: process.env.WEEX_WS_URL || 'wss://ws-spot.weex.com'
+    wsUrl: process.env.WEEX_WS_URL || 'wss://ws-contract.weex.com'
   },
 
   /**
@@ -58,8 +59,8 @@ export const config = {
     maxDailyDrawdown: 0.05,
     /** Default timeframe for analysis. */
     defaultTimeframe: '5m' as const,
-    /** Symbols to trade (subset of allowed pairs). */
-    symbols: ['BTC', 'ETH', 'SOL'] as const
+    /** Symbols to trade (BTC only for focused trading). */
+    symbols: ['BTC'] as const
   },
 
   /**
@@ -102,6 +103,52 @@ export const config = {
       modelPath: 'models/volatility/',
       /** Volatility expansion threshold. */
       volExpansionThreshold: 1.5
+    },
+    /** GeminiAgent settings. */
+    gemini: {
+      /** Gemini API key (from environment). */
+      apiKey: process.env.GEMINI_API_KEY || '',
+      /** Gemini model to use (gemini-2.5-flash stable, or gemini-3-flash-preview for latest). */
+      model: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
+      /** Temperature for AI responses (0-2, lower = more deterministic). */
+      temperature: parseFloat(process.env.GEMINI_TEMPERATURE || '0.3'),
+      /** Maximum tokens in response. */
+      maxTokens: parseInt(process.env.GEMINI_MAX_TOKENS || '1024'),
+      /** Number of candles to analyze. */
+      candleWindow: 50,
+      /** Confidence threshold. */
+      threshold: 0.6,
+      /** Lookback period. */
+      lookback: 100,
+      /** Model path (not used for Gemini but required by AgentConfig). */
+      modelPath: ''
+    },
+    /** EMAStrategyAgent settings (User's custom strategy). */
+    emaStrategy: {
+      /** Gemini API key for AI enhancement. */
+      apiKey: process.env.GEMINI_API_KEY || '',
+      /** Gemini model to use (gemini-2.5-flash stable, or gemini-3-flash-preview for latest). */
+      model: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
+      /** Temperature for AI (lower = more deterministic). */
+      temperature: 0.2,
+      /** Short EMA period. */
+      shortEMA: 20,
+      /** Long EMA period. */
+      longEMA: 50,
+      /** RSI period. */
+      rsiPeriod: 14,
+      /** RSI overbought threshold. */
+      rsiOverbought: 70,
+      /** RSI oversold threshold. */
+      rsiOversold: 30,
+      /** Volume ratio threshold for confirmation (1.5x = 150% of average). */
+      volumeThreshold: 1.5,
+      /** Confidence threshold. */
+      threshold: 0.55,
+      /** Lookback period for analysis. */
+      lookback: 100,
+      /** Model path (not used but required). */
+      modelPath: ''
     }
   },
 
@@ -126,7 +173,7 @@ export const config = {
    */
   logging: {
     /** Log level: 'debug', 'info', 'warn', 'error'. */
-    level: (process.env.LOG_LEVEL || 'info') as 'debug' | 'info' | 'warn' | 'error',
+    level: (process.env.LOG_LEVEL || 'debug') as 'debug' | 'info' | 'warn' | 'error',
     /** Path to AI decision log file. */
     aiLogPath: process.env.AI_LOG_PATH || './logs/ai_decisions.json',
     /** Path to general application log. */

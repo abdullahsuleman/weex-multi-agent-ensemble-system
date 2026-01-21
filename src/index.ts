@@ -63,6 +63,7 @@ import { config, validateConfig, getConfigSummary } from './config';
 import { MomentumAgent } from './agents/MomentumAgent';
 import { MeanReversionAgent } from './agents/MeanReversionAgent';
 import { VolatilityAgent } from './agents/VolatilityAgent';
+import { EMAStrategyAgent } from './agents/EMAStrategyAgent';
 
 // Meta-learner
 import { Ensemble } from './meta-learner/Ensemble';
@@ -80,6 +81,7 @@ import { FeatureStore } from './data/FeatureStore';
 
 // Logging
 import { AILogger } from './logging/AILogger';
+import { Logger, systemLog, tradeLog } from './logging/Logger';
 
 // Database
 import { AppDatabase } from './database';
@@ -123,14 +125,15 @@ class TradingSystem {
   private momentumAgent: MomentumAgent;
   private meanReversionAgent: MeanReversionAgent;
   private volatilityAgent: VolatilityAgent;
+  private emaStrategyAgent: EMAStrategyAgent;
 
   // State
   private isRunning: boolean = false;
   private loopInterval: NodeJS.Timeout | null = null;
 
   constructor() {
-    console.log('Initializing WEEX Multi-Agent Trading System...');
-    console.log('Configuration:', getConfigSummary());
+    systemLog.info('Initializing WEEX Multi-Agent Trading System...');
+    systemLog.debug('Configuration:', getConfigSummary());
 
     // Initialize database (async initialization happens in initialize())
     this.db = new AppDatabase({
@@ -150,6 +153,7 @@ class TradingSystem {
     this.momentumAgent = null as any;
     this.meanReversionAgent = null as any;
     this.volatilityAgent = null as any;
+    this.emaStrategyAgent = null as any;
     this.ensemble = null as any;
     this.performanceTracker = null as any;
   }
@@ -157,15 +161,16 @@ class TradingSystem {
   private async initializeComponents(): Promise<void> {
     // Initialize database asynchronously
     await this.db.initializeAsync();
-    console.log(`Database initialized at ${config.database.path}`);
+    systemLog.info(`Database initialized at ${config.database.path}`);
 
     // Initialize trading controller (trading disabled by default)
     this.tradingController = new TradingController(this.db);
-    console.log(`Trading mode: ${this.tradingController.getMode()} (trading ${this.tradingController.isEnabled() ? 'ENABLED' : 'DISABLED'})`);
+    const tradingStatus = this.tradingController.isEnabled() ? 'ENABLED' : 'DISABLED';
+    systemLog.info(`Trading mode: ${this.tradingController.getMode()} (trading ${tradingStatus})`);
 
     // Initialize paper trading engine
     this.paperEngine = new PaperTradingEngine(this.db, config.paperTrading.initialBalance);
-    console.log(`Paper trading engine initialized with ${config.paperTrading.initialBalance} USDT`);
+    systemLog.info(`Paper trading engine initialized with ${config.paperTrading.initialBalance} USDT`);
 
     // Initialize execution components with trading controller and paper engine
     this.weexClient = new WeexClient(this.tradingController, this.paperEngine);
@@ -209,6 +214,22 @@ class TradingSystem {
       volExpansionThreshold: config.agents.volatility.volExpansionThreshold
     });
 
+    // Initialize EMA Strategy Agent (User's custom strategy)
+    this.emaStrategyAgent = new EMAStrategyAgent({
+      lookbackPeriod: config.agents.emaStrategy.lookback,
+      threshold: config.agents.emaStrategy.threshold,
+      modelPath: config.agents.emaStrategy.modelPath,
+      apiKey: config.agents.emaStrategy.apiKey,
+      model: config.agents.emaStrategy.model,
+      temperature: config.agents.emaStrategy.temperature,
+      shortEMA: config.agents.emaStrategy.shortEMA,
+      longEMA: config.agents.emaStrategy.longEMA,
+      rsiPeriod: config.agents.emaStrategy.rsiPeriod,
+      rsiOverbought: config.agents.emaStrategy.rsiOverbought,
+      rsiOversold: config.agents.emaStrategy.rsiOversold,
+      volumeThreshold: config.agents.emaStrategy.volumeThreshold
+    }, 0.4); // Higher weight for user's custom strategy
+
     // Initialize ensemble
     this.ensemble = new Ensemble({
       minConfidence: config.ensemble.minConfidence,
@@ -222,11 +243,12 @@ class TradingSystem {
     this.ensemble.registerAgent(this.momentumAgent);
     this.ensemble.registerAgent(this.meanReversionAgent);
     this.ensemble.registerAgent(this.volatilityAgent);
+    this.ensemble.registerAgent(this.emaStrategyAgent); // User's custom EMA strategy
 
     // Initialize performance tracker
     this.performanceTracker = new PerformanceTracker();
 
-    console.log('Trading system components initialized');
+    systemLog.info('Trading system components initialized');
   }
 
   /**
@@ -234,13 +256,15 @@ class TradingSystem {
    */
   async initialize(): Promise<void> {
     try {
+      systemLog.banner('WEEX Multi-Agent Trading System');
+
       // Validate configuration
       validateConfig();
 
       // Initialize all components (including async database)
       await this.initializeComponents();
 
-      console.log('Connecting to WEEX API...');
+      systemLog.info('Connecting to WEEX API...');
 
       // Connect to exchange
       await this.weexClient.connect();
@@ -248,11 +272,28 @@ class TradingSystem {
       // Initialize ensemble (which initializes all agents)
       await this.ensemble.initialize();
 
-      console.log('Trading system initialized successfully');
-      console.log(`Agents registered: ${this.ensemble.getAgents().map(a => a.name).join(', ')}`);
-      console.log(`Trading symbols: ${config.trading.symbols.join(', ')}`);
+      systemLog.separator('Initialization Complete');
+
+      // Extra clear trading mode status
+      const configMode = config.trading.mode;
+      const controllerEnabled = this.tradingController.isEnabled();
+      const isPaperTrading = configMode === 'paper' || !controllerEnabled;
+
+      if (isPaperTrading) {
+        tradeLog.paperMode();
+        systemLog.info('SAFETY: All trades will be SIMULATED (paper trading)');
+      } else {
+        systemLog.warn('⚠️  LIVE TRADING ENABLED - Real orders will be placed!');
+      }
+
+      systemLog.info(`Config mode: ${configMode.toUpperCase()}`);
+      systemLog.info(`Agents: ${this.ensemble.getAgents().map(a => a.name).join(', ')}`);
+      systemLog.info(`Symbols: ${config.trading.symbols.join(', ')}`);
+      systemLog.info(`Max leverage: ${config.trading.maxLeverage}x`);
+      systemLog.info(`Risk per trade: ${(config.trading.riskPerTrade * 100).toFixed(1)}%`);
+      systemLog.separator();
     } catch (error) {
-      console.error('Failed to initialize trading system:', error);
+      systemLog.error('Failed to initialize trading system', error);
       throw error;
     }
   }
@@ -262,23 +303,23 @@ class TradingSystem {
    */
   async start(): Promise<void> {
     if (this.isRunning) {
-      console.warn('Trading system is already running');
+      systemLog.warn('Trading system is already running');
       return;
     }
-    
-    console.log('Starting trading loop...');
+
+    systemLog.separator('Starting Trading Loop');
     this.isRunning = true;
-    
+
     // Run immediately, then on interval
     await this.runTradingCycle();
-    
+
     this.loopInterval = setInterval(async () => {
       if (this.isRunning) {
         await this.runTradingCycle();
       }
     }, config.system.loopInterval);
-    
-    console.log(`Trading loop started (interval: ${config.system.loopInterval}ms)`);
+
+    systemLog.info(`Trading loop started (interval: ${config.system.loopInterval / 1000}s)`);
   }
 
   /**
@@ -286,25 +327,25 @@ class TradingSystem {
    */
   private async runTradingCycle(): Promise<void> {
     const cycleStart = Date.now();
-    
+
     try {
       // Check if trading is halted
       if (this.riskManager.isTradingHalted()) {
-        console.log('Trading halted by risk manager');
+        systemLog.warn('Trading halted by risk manager');
         return;
       }
-      
+
       // Process each symbol
       for (const symbol of config.trading.symbols) {
         await this.processSymbol(symbol as AllowedPair);
       }
-      
+
       const cycleDuration = Date.now() - cycleStart;
       if (config.system.debug) {
-        console.log(`Trading cycle completed in ${cycleDuration}ms`);
+        systemLog.debug(`Trading cycle completed in ${cycleDuration}ms`);
       }
     } catch (error) {
-      console.error('Error in trading cycle:', error);
+      systemLog.error('Error in trading cycle', error);
     }
   }
 
@@ -319,33 +360,47 @@ class TradingSystem {
         config.trading.defaultTimeframe,
         config.agents.momentum.lookback
       );
-      
+
+      // Debug: Show current market state
+      const currentCandle = marketData.ohlcv[marketData.ohlcv.length - 1];
+      const prevCandle = marketData.ohlcv[marketData.ohlcv.length - 2];
+      const priceChange = ((currentCandle.close - prevCandle.close) / prevCandle.close) * 100;
+      const priceColor = priceChange >= 0 ? '\x1b[32m' : '\x1b[31m';
+
+      console.log(`\n${'='.repeat(60)}`);
+      console.log(`\x1b[36m${symbol}/USDT\x1b[0m @ \x1b[1m$${currentCandle.close.toFixed(2)}\x1b[0m ${priceColor}${priceChange >= 0 ? '+' : ''}${priceChange.toFixed(2)}%\x1b[0m`);
+      console.log(`  High: $${currentCandle.high.toFixed(2)} | Low: $${currentCandle.low.toFixed(2)} | Vol: ${currentCandle.volume.toFixed(0)}`);
+
       // Step 2: Get decision from ensemble
       const decision = await this.ensemble.decide(marketData, symbol);
-      
+
       if (!decision) {
         // No trade signal
-        if (config.system.debug) {
-          console.log(`${symbol}: No trade signal`);
-        }
         return;
       }
-      
-      console.log(`${symbol}: ${decision.action.toUpperCase()} signal (confidence: ${(decision.confidence * 100).toFixed(1)}%)`);
-      
+
+      // Log the trade signal
+      const action = decision.action === 'buy' ? 'BUY' : decision.action === 'sell' ? 'SELL' : 'HOLD';
+      tradeLog.trade(action, symbol, {
+        price: decision.currentPrice,
+        size: decision.size,
+        confidence: decision.confidence,
+        reason: decision.reasoning
+      });
+
       // Step 3: Execute decision
       const result = await this.orderManager.executeDecision(decision);
-      
+
       if (result.success && result.order) {
-        console.log(`${symbol}: Order placed - ${result.order.id}`);
-        
+        tradeLog.info(`Order placed`, { orderId: result.order.id, symbol });
+
         // Record trade for performance tracking
         this.performanceTracker.recordTradeEntry(decision, result.fillPrice || decision.currentPrice);
       } else {
-        console.log(`${symbol}: Order failed - ${result.error}`);
+        tradeLog.warn(`Order failed: ${result.error}`, { symbol });
       }
     } catch (error) {
-      console.error(`Error processing ${symbol}:`, error);
+      systemLog.error(`Error processing ${symbol}`, error);
     }
   }
 
@@ -353,29 +408,30 @@ class TradingSystem {
    * Stop the trading loop.
    */
   async stop(): Promise<void> {
-    console.log('Stopping trading system...');
-    
+    systemLog.info('Stopping trading system...');
+
     this.isRunning = false;
-    
+
     if (this.loopInterval) {
       clearInterval(this.loopInterval);
       this.loopInterval = null;
     }
-    
+
     // Flush logs
     this.aiLogger.flush();
-    
+
     // Export final logs
     await this.aiLogger.exportLog();
-    
-    console.log('Trading system stopped');
+
+    systemLog.info('Trading system stopped');
   }
 
   /**
    * Gracefully shutdown all components.
    */
   async shutdown(): Promise<void> {
-    console.log('Shutting down trading system...');
+    systemLog.separator('Shutting Down');
+    systemLog.info('Shutting down trading system...');
 
     await this.stop();
 
@@ -386,9 +442,9 @@ class TradingSystem {
 
     // Close database
     this.db.close();
-    console.log('Database connection closed');
+    systemLog.info('Database connection closed');
 
-    console.log('Trading system shutdown complete');
+    systemLog.info('Trading system shutdown complete');
   }
 
   /**
@@ -448,37 +504,36 @@ class TradingSystem {
  * Main function - entry point for the application.
  */
 async function main(): Promise<void> {
-  console.log('='.repeat(60));
-  console.log('WEEX Multi-Agent Alpha Trading System');
-  console.log('AI Wars Hackathon Submission');
-  console.log('='.repeat(60));
-  
+  systemLog.banner('WEEX Multi-Agent Alpha Trading System');
+  systemLog.info('AI Wars Hackathon Submission');
+  systemLog.separator();
+
   const system = new TradingSystem();
-  
+
   // Handle graceful shutdown
   process.on('SIGINT', async () => {
-    console.log('\nReceived SIGINT, shutting down...');
+    systemLog.warn('\nReceived SIGINT, shutting down...');
     await system.shutdown();
     process.exit(0);
   });
-  
+
   process.on('SIGTERM', async () => {
-    console.log('\nReceived SIGTERM, shutting down...');
+    systemLog.warn('\nReceived SIGTERM, shutting down...');
     await system.shutdown();
     process.exit(0);
   });
-  
+
   try {
     // Initialize and start
     await system.initialize();
     await system.start();
-    
-    console.log('\nTrading system is running. Press Ctrl+C to stop.');
-    
+
+    systemLog.info('Trading system is running. Press Ctrl+C to stop.');
+
     // Keep the process running
     process.stdin.resume();
   } catch (error) {
-    console.error('Fatal error:', error);
+    systemLog.error('Fatal error', error);
     await system.shutdown();
     process.exit(1);
   }
